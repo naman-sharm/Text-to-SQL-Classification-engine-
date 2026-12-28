@@ -1,4 +1,6 @@
 
+from html import entities
+from html import entities
 import re
 
 
@@ -132,8 +134,11 @@ class NLUEngine:
         if "salary" in question_lower or "salaries" in question_lower:
             entities["metric"] = "salary"
 
-        elif "age" in question_lower:
+        elif re.search(r"\bage\b", question_lower):
             entities["metric"] = "age"
+
+        else:
+            entities["metric"] = None
 
         return entities
 

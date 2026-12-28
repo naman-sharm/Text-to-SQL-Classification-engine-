@@ -89,6 +89,7 @@ class ClarificationEngine:
         return result
 
     # 2. Process user's clarification answer
+    
     def process_answer(self, answer):
 
         if self.pending_query is None:
@@ -97,15 +98,121 @@ class ClarificationEngine:
                 "message": "No pending clarification found."
             }
 
-        answer = answer.strip()
-        question = self.pending_query["original_question"].lower()
-        entities = self.pending_query["entities"]
+            answer = answer.strip()
 
         if not answer:
             return {
                 "success": False,
                 "message": "Please provide a valid answer."
             }
+
+        question = self.pending_query["original_question"].lower()
+        intent = self.pending_query["intent"]
+        entities = self.pending_query["entities"]
+
+        import re
+
+        # 1. CITY CLARIFICATION
+        if "from" in question and entities["city"] is None:
+
+            entities["city"] = answer.title()
+
+        # 2. DEPARTMENT CLARIFICATION
+        elif "department" in question and entities["department"] is None:
+
+            valid_departments = {
+                "it": "IT",
+                "hr": "HR",
+                "finance": "Finance",
+                "marketing": "Marketing"
+            }
+
+            department = valid_departments.get(answer.lower())
+
+            if department is None:
+                return {
+                    "success": False,
+                    "message": "Please enter IT, HR, Finance, or Marketing."
+                }
+
+            entities["department"] = department
+
+        # 3. AGGREGATE METRIC CLARIFICATION
+        elif intent in ["MAX", "MIN", "AVERAGE", "SUM"] and entities["metric"] is None:
+
+            if answer.lower() in ["salary", "salaries"]:
+                entities["metric"] = "salary"
+
+            elif answer.lower() == "age":
+                entities["metric"] = "age"
+
+            else:
+                return {
+                    "success": False,
+                    "message": "Please answer salary or age."
+                }
+
+        # 4. SALARY CONDITION CLARIFICATION
+        elif ("salary" in question or "salaries" in question) and entities["salary_condition"] is None:
+
+            match = re.search(
+                r"(greater than|more than|less than|equal to|above|below|over|under|>=|<=|>|<|=)?\s*₹?\s*(\d+(?:\.\d+)?)",
+                answer.lower()
+            )
+
+            if not match:
+                return {
+                    "success": False,
+                    "message": "Please provide a valid salary condition and amount."
+                }
+
+            operator_text = match.group(1) or "above"
+
+            operator_map = {
+                "above": ">",
+                "over": ">",
+                "greater than": ">",
+                "more than": ">",
+                "below": "<",
+                "under": "<",
+                "less than": "<",
+                "equal to": "=",
+                ">=": ">=",
+                "<=": "<=",
+                ">": ">",
+                "<": "<",
+                "=": "="
+            }
+
+            entities["salary_condition"] = {
+                "operator": operator_map[operator_text],
+                "value": float(match.group(2))
+            }
+
+        else:
+            return {
+                "success": False,
+                "message": "Unable to understand the clarification answer."
+            }
+
+        result = self.pending_query
+
+        result["clarification_answer"] = answer
+
+        result["ambiguity"] = {
+            "is_ambiguous": False,
+            "reason": None,
+            "clarification": None
+        }
+
+        self.pending_query = None
+
+        return {
+            "success": True,
+            "message": "Clarification resolved successfully.",
+            "resolved_query": result
+        }
+
 
         # Resolve missing aggregate metric
         if entities["metric"] is None:
