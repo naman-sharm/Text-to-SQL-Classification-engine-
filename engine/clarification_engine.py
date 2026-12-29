@@ -1,10 +1,27 @@
 
+import re
+
+
 class ClarificationEngine:
 
-    def __init__(self):
+    def __init__(self, schema=None):
+        self.schema = schema or {}
         self.pending_query = None
+        self.pending_column = None
 
-    # 1. Analyze query for missing information
+    # Get column information dynamically
+    def get_column_info(self, column_name):
+
+        for table_name, columns in self.schema.items():
+
+            for column in columns:
+
+                if column["column"].lower() == str(column_name).lower():
+                    return column
+
+        return None
+
+    # Analyze user query
     def analyze(self, nlu_result):
 
         question = nlu_result["original_question"].lower()
@@ -13,67 +30,82 @@ class ClarificationEngine:
 
         clarification = None
         reason = None
+        pending_column = None
 
         # Unknown intent
         if intent == "UNKNOWN":
+
             reason = "Unknown user intent"
             clarification = (
                 "What would you like to do? "
-                "Show employees, count employees, "
-                "or analyze salary or age?"
+                "Please specify whether you want to show, count, "
+                "or analyze your data."
             )
 
-        # Missing aggregate metric
+        # Missing aggregate column
         elif intent in ["MAX", "MIN", "AVERAGE", "SUM"]:
-            if entities["metric"] is None:
+
+            if not entities.get("metric"):
+
+                available_columns = entities.get("matched_columns", [])
+
                 reason = "Missing aggregate metric"
-                clarification = (
-                    "Which field would you like to analyze: salary or age?"
+
+                if available_columns:
+                    clarification = (
+                        "Which column would you like to analyze? "
+                        + ", ".join(available_columns)
+                    )
+                else:
+                    clarification = (
+                        "Which column would you like to analyze?"
+                    )
+
+        # Missing filter condition
+        elif intent == "SELECT":
+
+            matched_columns = entities.get("matched_columns", [])
+            existing_filters = entities.get("filters", [])
+
+            for column_name in matched_columns:
+
+                column_info = self.get_column_info(column_name)
+
+                if not column_info:
+                    continue
+
+                data_type = str(column_info.get("type", "")).upper()
+
+                is_numeric = any(
+                    dtype in data_type
+                    for dtype in ["INT", "REAL", "FLOAT", "DOUBLE", "NUMERIC", "DECIMAL"]
                 )
 
-        # Salary condition is incomplete
-        elif "salary" in question or "salaries" in question:
-            if entities["salary_condition"] is None:
-                if any(word in question for word in [
-                    "above", "below", "greater than",
-                    "less than", "over", "under",
-                    "equal to", "more than"
-                ]):
-                    reason = "Salary amount is missing"
-                    clarification = (
-                        "What salary amount should I use?"
+                # Ask condition only for numeric columns
+                if is_numeric:
+
+                    already_filtered = any(
+                        str(item.get("column", "")).lower()
+                        == column_name.lower()
+                        for item in existing_filters
                     )
 
-                elif any(word in question for word in [
-                    "with salary", "salary employees",
-                    "employees salary"
-                ]):
-                    reason = "Salary condition is incomplete"
-                    clarification = (
-                        "Do you want to filter employees by salary? "
-                        "Please provide a condition and amount, "
-                        "such as above 40000."
-                    )
+                    if not already_filtered:
 
-        # Missing city
-        if clarification is None:
-            if "from" in question and entities["city"] is None:
-                if any(word in question for word in [
-                    "employees from", "employee from"
-                ]):
-                    reason = "Missing city"
-                    clarification = (
-                        "Which city should I use?"
-                    )
+                        if re.search(
+                            r"\b(with|where|having)\b",
+                            question
+                        ):
 
-        # Missing department
-        if clarification is None:
-            if "department" in question and entities["department"] is None:
-                reason = "Missing department"
-                clarification = (
-                    "Which department do you want: "
-                    "IT, HR, Finance, or Marketing?"
-                )
+                            pending_column = column_name
+                            reason = "Filter condition is incomplete"
+
+                            clarification = (
+                                f"What condition should I apply to "
+                                f"{column_name}? For example, above 40000."
+                            )
+
+                            break
 
         result = {
             "needs_clarification": clarification is not None,
@@ -82,88 +114,84 @@ class ClarificationEngine:
         }
 
         if clarification:
+
             self.pending_query = nlu_result
+            self.pending_column = pending_column
+
         else:
+
             self.pending_query = None
+            self.pending_column = None
 
         return result
 
-    # 2. Process user's clarification answer
-    
+    # Process clarification answer
     def process_answer(self, answer):
 
         if self.pending_query is None:
+
             return {
                 "success": False,
                 "message": "No pending clarification found."
             }
 
-            answer = answer.strip()
+        answer = answer.strip()
 
         if not answer:
+
             return {
                 "success": False,
                 "message": "Please provide a valid answer."
             }
 
-        question = self.pending_query["original_question"].lower()
-        intent = self.pending_query["intent"]
-        entities = self.pending_query["entities"]
+        result = self.pending_query
+        entities = result["entities"]
 
-        import re
+        # Handle missing aggregate metric
+        if result["intent"] in ["MAX", "MIN", "AVERAGE", "SUM"]:
 
-        # 1. CITY CLARIFICATION
-        if "from" in question and entities["city"] is None:
+            matched_columns = entities.get("matched_columns", [])
 
-            entities["city"] = answer.title()
+            selected_column = next(
+                (
+                    col for col in matched_columns
+                    if col.lower() == answer.lower()
+                ),
+                None
+            )
 
-        # 2. DEPARTMENT CLARIFICATION
-        elif "department" in question and entities["department"] is None:
+            if not selected_column:
 
-            valid_departments = {
-                "it": "IT",
-                "hr": "HR",
-                "finance": "Finance",
-                "marketing": "Marketing"
-            }
-
-            department = valid_departments.get(answer.lower())
-
-            if department is None:
                 return {
                     "success": False,
-                    "message": "Please enter IT, HR, Finance, or Marketing."
+                    "message": (
+                        "Please enter one of these columns: "
+                        + ", ".join(matched_columns)
+                    )
                 }
 
-            entities["department"] = department
+            entities["metric"] = selected_column
 
-        # 3. AGGREGATE METRIC CLARIFICATION
-        elif intent in ["MAX", "MIN", "AVERAGE", "SUM"] and entities["metric"] is None:
+        # Handle generic filter clarification
+        elif self.pending_column:
 
-            if answer.lower() in ["salary", "salaries"]:
-                entities["metric"] = "salary"
-
-            elif answer.lower() == "age":
-                entities["metric"] = "age"
-
-            else:
-                return {
-                    "success": False,
-                    "message": "Please answer salary or age."
-                }
-
-        # 4. SALARY CONDITION CLARIFICATION
-        elif ("salary" in question or "salaries" in question) and entities["salary_condition"] is None:
+            column_name = self.pending_column
 
             match = re.search(
-                r"(greater than|more than|less than|equal to|above|below|over|under|>=|<=|>|<|=)?\s*₹?\s*(\d+(?:\.\d+)?)",
+                r"(greater than|more than|less than|equal to|"
+                r"above|below|over|under|at least|at most|"
+                r">=|<=|!=|>|<|=)?\s*₹?\s*(-?\d+(?:\.\d+)?)",
                 answer.lower()
             )
 
             if not match:
+
                 return {
                     "success": False,
-                    "message": "Please provide a valid salary condition and amount."
+                    "message": (
+                        "Please provide a valid condition, "
+                        "such as above 40000 or below 20000."
+                    )
                 }
 
             operator_text = match.group(1) or "above"
@@ -177,26 +205,48 @@ class ClarificationEngine:
                 "under": "<",
                 "less than": "<",
                 "equal to": "=",
+                "at least": ">=",
+                "at most": "<=",
                 ">=": ">=",
                 "<=": "<=",
+                "!=": "!=",
                 ">": ">",
                 "<": "<",
                 "=": "="
             }
 
-            entities["salary_condition"] = {
-                "operator": operator_map[operator_text],
-                "value": float(match.group(2))
-            }
+            operator = operator_map[operator_text]
+
+            value = float(match.group(2))
+
+            entities.setdefault("filters", []).append({
+                "column": column_name,
+                "operator": operator,
+                "value": value
+            })
+
+            # Backward compatibility
+            if column_name.lower() == "salary":
+
+                entities["salary_condition"] = {
+                    "operator": operator,
+                    "value": value
+                }
+
+            elif column_name.lower() == "age":
+
+                entities["age_condition"] = {
+                    "operator": operator,
+                    "value": value
+                }
 
         else:
+
             return {
                 "success": False,
                 "message": "Unable to understand the clarification answer."
             }
 
-        result = self.pending_query
-
         result["clarification_answer"] = answer
 
         result["ambiguity"] = {
@@ -206,6 +256,7 @@ class ClarificationEngine:
         }
 
         self.pending_query = None
+        self.pending_column = None
 
         return {
             "success": True,
@@ -214,126 +265,30 @@ class ClarificationEngine:
         }
 
 
-        # Resolve missing aggregate metric
-        if entities["metric"] is None:
-            if answer.lower() in ["salary", "salaries"]:
-                entities["metric"] = "salary"
-
-            elif answer.lower() == "age":
-                entities["metric"] = "age"
-
-            else:
-                return {
-                    "success": False,
-                    "message": "Please answer salary or age."
-                }
-
-        # Resolve missing city
-        elif "from" in question and entities["city"] is None:
-            entities["city"] = answer.title()
-
-        # Resolve missing department
-        elif "department" in question and entities["department"] is None:
-            valid_departments = {
-                "it": "IT",
-                "hr": "HR",
-                "finance": "Finance",
-                "marketing": "Marketing"
-            }
-
-            department = valid_departments.get(answer.lower())
-
-            if department is None:
-                return {
-                    "success": False,
-                    "message": "Please enter IT, HR, Finance, or Marketing."
-                }
-
-            entities["department"] = department
-
-        # Resolve missing salary condition
-        elif entities["salary_condition"] is None:
-
-            import re
-
-            match = re.search(
-                r"(above|below|over|under|greater than|less than|"
-                r"more than|equal to|>=|<=|>|<|=)?\s*₹?\s*(\d+(?:\.\d+)?)",
-                answer.lower()
-            )
-
-            if not match:
-                return {
-                    "success": False,
-                    "message": "Please provide a valid salary condition and amount."
-                }
-
-            operator_text = match.group(1) or "above"
-
-            operator_map = {
-                "above": ">",
-                "over": ">",
-                "greater than": ">",
-                "more than": ">",
-                "below": "<",
-                "under": "<",
-                "less than": "<",
-                "equal to": "=",
-                ">=": ">=",
-                "<=": "<=",
-                ">": ">",
-                "<": "<",
-                "=": "="
-            }
-
-            entities["salary_condition"] = {
-                "operator": operator_map[operator_text],
-                "value": float(match.group(2))
-            }
-
-        result = self.pending_query
-        result["clarification_answer"] = answer
-        result["ambiguity"] = {
-            "is_ambiguous": False,
-            "reason": None,
-            "clarification": None
-        }
-
-        self.pending_query = None
-
-        return {
-            "success": True,
-            "message": "Clarification resolved successfully.",
-            "resolved_query": result
-        }
-
-
-# Testing
 if __name__ == "__main__":
 
+    from engine.schema_engine import SchemaEngine
     from engine.nlu_engine import NLUEngine
 
-    nlu = NLUEngine()
-    clarification_engine = ClarificationEngine()
+    schema = SchemaEngine().extract_schema()
 
-    questions = [
-        "Show me employees with salary",
-        "Show me employees from",
-        "Show me employees in department",
-        "Show average",
-        "Show all employees from Jaipur"
-    ]
+    nlu = NLUEngine(schema)
+    clarification_engine = ClarificationEngine(schema)
 
-    for question in questions:
+    question = "Show me employees with salary"
 
-        print("\n" + "=" * 60)
-        print("USER QUESTION:", question)
+    nlu_result = nlu.process_query(question)
 
-        nlu_result = nlu.process_query(question)
+    clarification = clarification_engine.analyze(nlu_result)
 
-        result = clarification_engine.analyze(nlu_result)
+    print("CLARIFICATION:", clarification)
 
-        print("CLARIFICATION RESULT:", result)
+    if clarification["needs_clarification"]:
 
-        if result["needs_clarification"]:
-            print("SYSTEM ASKS:", result["question"])
+        answer = "Above 40000"
+
+        print("USER ANSWER:", answer)
+
+        result = clarification_engine.process_answer(answer)
+
+        print("RESOLVED RESULT:", result)

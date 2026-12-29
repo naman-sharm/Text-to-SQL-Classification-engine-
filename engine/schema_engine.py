@@ -1,16 +1,27 @@
 
-from database.db import get_connection
+import sqlite3
+import os
 
 
 class SchemaEngine:
 
-    def __init__(self):
+    def __init__(self, db_path=None):
+
+        BASE_DIR = os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__))
+        )
+
+        if db_path is None:
+            db_path = os.path.join(
+                BASE_DIR, "data", "company.db"
+            )
+
+        self.db_path = db_path
         self.schema = {}
 
-    # 1. Detect all database tables
     def get_tables(self):
 
-        conn = get_connection()
+        conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
 
         cursor.execute("""
@@ -26,13 +37,14 @@ class SchemaEngine:
 
         return tables
 
-    # 2. Extract table columns
     def get_columns(self, table_name):
 
-        conn = get_connection()
+        conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
 
-        cursor.execute(f"PRAGMA table_info('{table_name}')")
+        cursor.execute(
+            f'PRAGMA table_info("{table_name}")'
+        )
 
         columns = cursor.fetchall()
 
@@ -51,7 +63,6 @@ class SchemaEngine:
 
         return column_details
 
-    # 3. Extract complete database schema
     def extract_schema(self):
 
         tables = self.get_tables()
@@ -64,7 +75,6 @@ class SchemaEngine:
 
         return self.schema
 
-    # 4. Convert schema into AI-friendly text
     def get_schema_context(self):
 
         schema = self.extract_schema()
@@ -78,8 +88,7 @@ class SchemaEngine:
             for col in columns:
 
                 context += (
-                    f"- {col['column']} "
-                    f"({col['type']})"
+                    f"- {col['column']} ({col['type']})"
                 )
 
                 if col["primary_key"]:
@@ -95,16 +104,15 @@ class SchemaEngine:
         return context
 
 
-# Quick testing
 if __name__ == "__main__":
 
     engine = SchemaEngine()
 
-    print("\nDETECTED TABLES:")
+    print("DETECTED TABLES:")
     print(engine.get_tables())
 
-    print("\nEXTRACTED SCHEMA:")
+    print("\nSCHEMA:")
     print(engine.extract_schema())
 
-    print("\nAI FRIENDLY SCHEMA CONTEXT:")
+    print("\nSCHEMA CONTEXT:")
     print(engine.get_schema_context())

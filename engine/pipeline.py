@@ -3,16 +3,28 @@ from engine.nlu_engine import NLUEngine
 from engine.clarification_engine import ClarificationEngine
 from engine.sql_engine import SQLEngine
 from engine.execution_engine import ExecutionEngine
+from engine.schema_engine import SchemaEngine
 
 
 class TextToSQLPipeline:
 
-    def __init__(self):
+    def __init__(self, db_path=None):
 
-        self.nlu = NLUEngine()
-        self.clarification = ClarificationEngine()
-        self.sql_engine = SQLEngine()
-        self.execution = ExecutionEngine()
+        # STEP 1: Database connection
+        self.execution = ExecutionEngine(db_path)
+
+        # STEP 2: Detect dynamic database schema
+        self.schema_engine = SchemaEngine(db_path)
+        self.schema = self.schema_engine.extract_schema()
+
+        # STEP 3: Initialize NLU with dynamic schema
+        self.nlu = NLUEngine(self.schema)
+
+        # STEP 4: Initialize clarification engine
+        self.clarification = ClarificationEngine(self.schema)
+
+        # STEP 5: Initialize SQL engine with schema
+        self.sql_engine = SQLEngine(self.schema)
 
     # STEP 1: PROCESS USER QUESTION
     def process_question(self, question):
@@ -88,6 +100,9 @@ if __name__ == "__main__":
     print("\n" + "=" * 60)
     print("TEXT TO SQL - INTERACTIVE PIPELINE")
     print("=" * 60)
+
+    print("\nDETECTED DATABASE SCHEMA:")
+    print(pipeline.schema)
 
     question = "Show me employees with salary"
 
